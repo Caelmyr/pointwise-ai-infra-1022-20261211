@@ -1,0 +1,71 @@
+{
+  "frames": [
+    {
+      "track": "dry",
+      "event": "open"
+    },
+    {
+      "track": "ref",
+      "event": "open",
+      "payload": {
+        "depends": [
+          "dry"
+        ]
+      }
+    },
+    {
+      "track": "dry",
+      "event": "cue",
+      "payload": {
+        "cue": "cue-0",
+        "start_ms": 0,
+        "end_ms": 70,
+        "text": "開場"
+      }
+    },
+    {
+      "track": "ref",
+      "event": "cue",
+      "payload": {
+        "cue": "cue-0",
+        "start_ms": 0,
+        "end_ms": 70,
+        "text": "préparation"
+      }
+    },
+    {
+      "track": "dry",
+      "event": "cue",
+      "payload": {
+        "cue": "cue-1",
+        "start_ms": 150,
+        "end_ms": 220,
+        "text": "開場"
+      }
+    },
+    {
+      "track": "ref",
+      "event": "cue",
+      "payload": {
+        "cue": "cue-1",
+        "start_ms": 150,
+        "end_ms": 220,
+        "text": "préparation"
+      }
+    },
+    {
+      "track": "dry",
+      "event": "end",
+      "payload": {
+        "cues": 2
+      }
+    },
+    {
+      "track": "ref",
+      "event": "end",
+      "payload": {
+        "cues": 2
+      }
+    }
+  ]
+}
