@@ -37,6 +37,24 @@ def stock(conn, name):
     return {'spool': name, 'owner': row[0], 'tracks': loads(row[1]), 'bytes': row[2], 'sealed': bool(row[3])}
 
 
+def stretch(conn, name, start, stop):
+    """Bytes already stored in the half-open range, assembled from pages."""
+    output = bytearray()
+    rows = conn.execute('SELECT start,length(raw) FROM pages WHERE spool=? AND start<? ORDER BY start',
+                        (name, stop)).fetchall()
+    for offset, width in rows:
+        finish = offset + width
+        if finish <= start:
+            continue
+        low, high = max(start, offset), min(stop, finish)
+        if low >= high:
+            continue
+        piece = conn.execute('SELECT substr(raw,?,?) FROM pages WHERE spool=? AND start=?',
+                             (low - offset + 1, high - low, name, offset)).fetchone()
+        output += piece[0]
+    return bytes(output)
+
+
 def append(conn, name, raw, start):
     stamp = sha256(raw).hexdigest()
     conn.execute('INSERT INTO pages VALUES (?,?,?,?)', (name, start, raw, stamp))

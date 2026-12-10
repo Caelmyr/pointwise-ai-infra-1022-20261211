@@ -1,15 +1,19 @@
-from ..spool.service import matches, read_bytes
+from json import loads
+
+from ..spool.service import matches
 from ..wire.contracts import identifier, number
+from . import engine
 from .contracts import Range, Scan
-from .fold import caption_rows, intersects, inventory
+
+SQL = engine.SQL
 
 
 def build(conn, body):
     query = Scan.load(body)
     header = matches(conn, query.spool, query.owner)
-    data = read_bytes(conn, query.spool)
-    details, available = inventory(data, set(header['tracks']))
-    return {**details, 'spool': query.spool, 'expected': header['tracks']}, available
+    summary = engine.summary(conn, query.spool, header['tracks'])
+    return {**summary, 'spool': query.spool, 'expected': header['tracks']}, engine.available(
+        conn, query.spool, summary['ready'])
 
 
 def report(conn, body):
@@ -53,21 +57,13 @@ def chain(conn, body):
 
 
 def events(conn, body):
-    from ..wire.contracts import Damage
-    from ..wire.service import decode
-
     request = Scan.load(body)
     overview = matches(conn, request.spool, request.owner)
     targets = set(overview['tracks'])
-    raw = read_bytes(conn, request.spool)
     name = identifier(body['track'])
     if name not in targets:
         raise KeyError('track not declared for spool')
-    output = []
-    for item in decode(raw):
-        if not isinstance(item, Damage) and item.track == name:
-            output.append(item)
-    return output
+    return [item for item in engine.frames(conn, request.spool) if item.track == name]
 
 
 def format_timeline(conn, body):
@@ -98,11 +94,22 @@ def manifest_delta(conn, body):
 
 def affected(conn, body):
     from ..tracks.service import demanded_by
-    from ..wire.contracts import Damage
-    from ..wire.service import decode
 
     request = Scan.load(body)
     matches(conn, request.spool, request.owner)
-    raw = read_bytes(conn, request.spool)
-    eligible = (part for part in decode(raw) if not isinstance(part, Damage))
-    return demanded_by(eligible, identifier(body['track']))
+    return demanded_by(engine.frames(conn, request.spool), identifier(body['track']))
+
+
+def caption_rows(payload):
+    ordered = []
+    for track, items in payload.items():
+        ordered.extend({'track': track, **item} for item in items)
+    return sorted(ordered, key=lambda item: item['byte_start'])
+
+
+def intersects(rows, first, stop):
+    for item in rows:
+        if item['byte_start'] >= stop:
+            break
+        if item['byte_end'] > first:
+            yield item

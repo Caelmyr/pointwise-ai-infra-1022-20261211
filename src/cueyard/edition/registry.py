@@ -35,6 +35,8 @@ def install(conn, offer, plan, available):
     conn.execute('INSERT INTO editions VALUES (?,?,?,?)', (offer.edition, offer.spool, offer.owner, dumps(plan)))
     def data():
         for track, items in available.items():
+            if track not in plan['tracks']:
+                continue
             for item in items:
                 record = {**item, 'track': track}
                 yield offer.edition, *(record[field] for field in fields)

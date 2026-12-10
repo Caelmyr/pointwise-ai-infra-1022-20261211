@@ -4,13 +4,14 @@ from .assembly import captions, collect, projection
 
 
 def readiness(tracks):
-    eligible = {name for name, part in tracks.items() if part.closed is not None and not part.problems}
+    closed = {name for name, part in tracks.items() if part.closed is not None and not part.problems}
+    eligible = set(tracks)
     successors = defaultdict(list)
     left = {}
-    for name in sorted(eligible):
+    for name in sorted(closed):
         refs = tracks[name].depends
         left[name] = len(refs)
-        for ref in sorted(refs & eligible):
+        for ref in sorted(refs & closed):
             successors[ref].append(name)
     available = deque(name for name, remaining in left.items() if remaining == 0)
     ready = []
@@ -21,8 +22,14 @@ def readiness(tracks):
             left[successor] -= 1
             if left[successor] == 0:
                 available.append(successor)
+    # A closed track whose dependency has not closed (or carries a problem) is
+    # blocked: it is never offered before the track it quotes.  A dependent that
+    # closed while its dependency did not stays blocked rather than being
+    # published on a range the dependency has not reached.
     qualified = set(ready)
-    return ready, {name: sorted(tracks[name].depends - qualified) for name in sorted(eligible - qualified)}
+    return list(ready), {name: sorted(tracks[name].depends - qualified)
+                         for name in sorted(eligible - qualified)
+                         if tracks[name].depends - qualified}
 
 
 def summarize(frames):

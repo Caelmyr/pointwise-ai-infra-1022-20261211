@@ -2,13 +2,14 @@ import sqlite3
 from contextlib import closing, contextmanager
 
 from .edition import service as edition
+from .index import engine as index_engine
 from .index import service as index
 from .reader import service as reader
 from .render import service as render
 from .spool import service as spool
 from .wire import service as wire
 
-SQL = '\n'.join((spool.SQL, edition.SQL, reader.SQL))
+SQL = '\n'.join((spool.SQL, index_engine.SQL, edition.SQL, reader.SQL))
 ACTIONS = {
     'wire-encode': lambda _, d: wire.pack(d),
     'wire-inspect': lambda _, d: wire.inspect(d),

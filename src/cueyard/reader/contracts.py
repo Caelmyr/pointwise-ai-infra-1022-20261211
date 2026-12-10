@@ -22,8 +22,15 @@ class Take:
     request: str
     after: int
     limit: int
+    scope: tuple[str, ...] | None
 
     @classmethod
     def read(cls, body):
+        scope = body.get('tracks')
+        if scope is not None:
+            if not isinstance(scope, list) or not scope:
+                raise ValueError('one or more tracks required')
+            scope = tuple(sorted(set(map(identifier, scope))))
         return cls(identifier(body['reader']), identifier(body['request']),
-                   number(body.get('offset', 0), 0, 64 * 1024 * 1024), number(body.get('limit', 20), 1, 1000))
+                   number(body.get('offset', 0), 0, 64 * 1024 * 1024), number(body.get('limit', 20), 1, 1000),
+                   scope)

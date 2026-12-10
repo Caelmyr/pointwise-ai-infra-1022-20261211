@@ -1,7 +1,9 @@
+from json import loads
+
 from ..edition.service import get, scan
 from ..wire.contracts import identifier, number
 from .contracts import Job, Take
-from .ledger import SQL, charge, listing, set_scope, state
+from .ledger import SQL, charge, fingerprint, listing, recall, set_scope, state
 
 
 def register(conn, body):
@@ -16,12 +18,24 @@ def register(conn, body):
 def deliver(conn, body):
     action = Take.read(body)
     registered = state(conn, action.reader)
+    if action.scope is not None and not set(action.scope) <= set(registered['scope']):
+        raise ValueError('request reaches outside the reader scope')
+    mark = fingerprint(registered['edition'], registered['scope'], action.after, action.limit, action.scope)
+    remembered = recall(conn, action.reader, action.request)
+    if remembered is not None:
+        if remembered['fingerprint'] != mark:
+            raise ValueError('request was already used with another offset or page size')
+        return {**remembered['result'], 'replayed': True}
+    if action.after < registered['acknowledged']:
+        raise ValueError(f'offset is behind confirmed progress; continue at {registered["acknowledged"]}')
     series = scan(conn, registered['edition'], registered['scope'], action.after, action.limit + 1)
     batch = series[:action.limit]
     after = batch[-1]['byte_end'] if batch else action.after
-    charge(conn, action, after, len(batch))
-    return {'reader': action.reader, 'edition': registered['edition'], 'scope': registered['scope'],
-            'next_offset': after, 'more': len(series) > action.limit, 'cues': batch}
+    result = {'reader': action.reader, 'request': action.request, 'edition': registered['edition'],
+              'scope': registered['scope'], 'next_offset': after,
+              'more': len(series) > action.limit, 'cues': batch}
+    charge(conn, action, after, len(batch), mark, result)
+    return {**result, 'replayed': False}
 
 
 def history(conn, body):
@@ -62,7 +76,7 @@ def show_request(conn, body):
     key = identifier(body['request'])
     header = state(conn, reader)
     items = conn.execute('''SELECT requested,next_offset,count FROM reads WHERE reader=? AND request=?
-                          ORDER BY rowid''', (reader, key)).fetchall()
+                          ORDER BY sequence''', (reader, key)).fetchall()
     if not items:
         raise KeyError('reader has no such request')
     return {'reader': reader, 'edition': header['edition'], 'request': key, 'deliveries': [
@@ -73,8 +87,6 @@ def readers_for_edition(conn, body):
     edition = get(conn, body['edition'])
     where = conn.execute('SELECT reader,scope,acknowledged FROM readers WHERE edition=? ORDER BY reader',
                          (edition['edition'],))
-    from json import loads
-
     return {'edition': edition['edition'], 'readers': [{'reader': name, 'scope': loads(scope), 'through': end}
                                                       for name, scope, end in where]}
 
@@ -82,7 +94,7 @@ def readers_for_edition(conn, body):
 def reconcile(conn, body):
     reader = identifier(body['reader'])
     header = state(conn, reader)
-    rows = conn.execute('''SELECT requested,next_offset,request FROM reads WHERE reader=? ORDER BY rowid''',
+    rows = conn.execute('''SELECT requested,next_offset,request FROM reads WHERE reader=? ORDER BY sequence''',
                         (reader,))
     current = 0
     backward = []

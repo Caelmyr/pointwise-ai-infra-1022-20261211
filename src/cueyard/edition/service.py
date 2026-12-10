@@ -4,9 +4,14 @@ from ..wire.contracts import identifier, number
 from .contracts import Offer
 from .registry import SQL, install, manifest, select
 
+POLICIES = ('whole', 'closed')
+
 
 def publish(conn, body):
     offer = Offer.load(body)
+    policy = body.get('policy', 'whole')
+    if policy not in POLICIES:
+        raise ValueError('policy must be whole or closed')
     prior = manifest(conn, offer.edition)
     if prior is not None:
         if (prior['spool'], prior['owner']) != (offer.spool, offer.owner):
@@ -17,13 +22,36 @@ def publish(conn, body):
     report, accepted = build(conn, body)
     if offer.checksum is not None and report['checksum'] != offer.checksum:
         raise ValueError('source bytes changed before publishing')
-    if not report['complete']:
-        return {'status': 'waiting', 'edition': offer.edition, 'ready': report['ready'],
-                'missing': report['unsupported'], 'damage': report['damage']}
-    plan = {'checksum': report['checksum'], 'tracks': report['ready'], 'bytes': report['bytes'],
-            'track_boundaries': {entry['track']: entry['final_byte'] for entry in report['tracks']}}
+    published = list(report['ready'])
+    if offer.tracks is not None:
+        unknown = set(offer.tracks) - set(published)
+        if unknown:
+            raise ValueError('requested release tracks are not ready: ' + ', '.join(sorted(unknown)))
+        published = list(offer.tracks)
+    full = report['complete'] and not report['damage'] and not report['extra'] \
+        and set(report['ready']) == set(report['expected'])
+    if policy == 'whole' and not full:
+        return {'status': 'waiting', 'edition': offer.edition, 'policy': policy,
+                'claimable': False, 'ready': published, 'missing': report['unsupported'],
+                'blocked': report['blocked'], 'damage': report['damage'],
+                'range': {'first': 0, 'through': report['prefix_boundary'], 'bytes': report['bytes']}}
+    if policy == 'closed' and not published:
+        return {'status': 'waiting', 'edition': offer.edition, 'policy': policy,
+                'claimable': False, 'ready': published, 'missing': report['unsupported'],
+                'blocked': report['blocked'], 'damage': report['damage'],
+                'range': {'first': 0, 'through': report['prefix_boundary'], 'bytes': report['bytes']}}
+    boundaries = {entry['track']: entry['final_byte'] for entry in report['tracks']
+                  if entry['track'] in published}
+    through = max(boundaries.values())
+    plan = {'checksum': report['checksum'], 'tracks': published, 'bytes': report['bytes'],
+            'policy': policy, 'source_checksum': report['checksum'],
+            'range': {'first': 0, 'through': through, 'bytes': report['bytes']},
+            'track_boundaries': boundaries}
     install(conn, offer, plan, accepted)
-    seal(conn, offer.spool)
+    # A release that leaves declared tracks undecided stays open so a later,
+    # complete upload of the same pack can still be published.
+    if full:
+        seal(conn, offer.spool)
     return {'status': 'published', **manifest(conn, offer.edition)}
 
 

@@ -1,14 +1,17 @@
 from hashlib import sha256
 
+from ..index import engine
 from ..wire.contracts import identifier, number
-from ..wire.service import text
+from ..wire.service import binary, text
 from .contracts import LIMIT_UPLOAD, Piece, Upload
-from .repository import SQL, append, fragments, prepare, seal, stock
+from .repository import SQL, append, fragments, prepare, seal, stock, stretch
 
 
 def create(conn, body):
     upload = Upload.read(body)
     new = prepare(conn, upload)
+    if new:
+        engine.initialize(conn, upload.spool)
     return {**stock(conn, upload.spool), 'created': new}
 
 
@@ -24,13 +27,24 @@ def add(conn, body):
     prior = matches(conn, piece.spool, piece.owner)
     if prior['sealed']:
         raise ValueError('spool is sealed')
-    expected = prior['bytes']
-    if piece.start > expected:
+    confirmed = prior['bytes']
+    if piece.start > confirmed:
         raise ValueError('append skips a byte range')
-    if expected + len(piece.raw) > LIMIT_UPLOAD:
+    overlap = confirmed - piece.start
+    if overlap > len(piece.raw):
+        raise ValueError('append covers only already confirmed bytes')
+    if overlap and stretch(conn, piece.spool, piece.start, confirmed) != piece.raw[:overlap]:
+        raise ValueError('append conflicts with confirmed bytes')
+    fresh = piece.raw[overlap:]
+    if not fresh:
+        return {'spool': piece.spool, 'accepted_from': confirmed, 'next_offset': confirmed,
+                'sha256': sha256(piece.raw).hexdigest(), 'appended': 0, 'overlapped': True}
+    if confirmed + len(fresh) > LIMIT_UPLOAD:
         raise ValueError('upload exceeds maximum size')
-    stamp = append(conn, piece.spool, piece.raw, expected)
-    return {'spool': piece.spool, 'accepted_from': expected, 'next_offset': expected + len(piece.raw), 'sha256': stamp}
+    stamp = append(conn, piece.spool, fresh, confirmed)
+    engine.consume(conn, piece.spool, fresh)
+    return {'spool': piece.spool, 'accepted_from': confirmed, 'next_offset': confirmed + len(fresh),
+            'sha256': stamp, 'appended': len(fresh), 'overlapped': bool(overlap)}
 
 
 def describe(conn, body):
@@ -40,16 +54,11 @@ def describe(conn, body):
     return {**summary, 'parts': parts}
 
 
-def read_bytes(conn, spool):
-    stock(conn, spool)
-    return b''.join(raw for _, raw, _ in fragments(conn, spool))
-
-
 def preview(conn, body):
     summary = matches(conn, body['spool'], body['owner'])
     start = number(body.get('start', 0), 0, summary['bytes'])
     stop = number(body.get('end', summary['bytes']), start, summary['bytes'])
-    prefix = read_bytes(conn, summary['spool'])[start:stop]
+    prefix = stretch(conn, summary['spool'], start, stop)
     return {'start': start, 'end': stop, 'base64': text(prefix), 'sha256': sha256(prefix).hexdigest()}
 
 
@@ -66,7 +75,7 @@ def fragment_index(conn, data):
 def comparison(conn, data):
     left = matches(conn, data['left'], data['owner'])
     right = matches(conn, data['right'], data['owner'])
-    old, new = read_bytes(conn, left['spool']), read_bytes(conn, right['spool'])
+    old, new = stretch(conn, left['spool'], 0, left['bytes']), stretch(conn, right['spool'], 0, right['bytes'])
     prefix = min(len(old), len(new))
     if old[:prefix] != new[:prefix]:
         # Bisect the common byte prefix to keep the reported offset independent of fragment size.
